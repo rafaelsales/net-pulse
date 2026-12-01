@@ -36,7 +36,10 @@ helpers do
 
   def fetch_downtimes
     db.execute('SELECT * FROM downtimes ORDER BY started_at').map do |d|
-      d.merge('started_at' => Downtime.parse_utc(d['started_at']), 'ended_at' => Downtime.parse_utc(d['ended_at']))
+      started_at = Downtime.parse_utc(d['started_at'])
+      ended_at = Downtime.parse_utc(d['ended_at'])
+      maintenance = Downtime.maintenance?(d['kind'], started_at, ended_at) ? 1 : 0
+      d.merge('started_at' => started_at, 'ended_at' => ended_at, 'maintenance' => maintenance)
     end
   end
 

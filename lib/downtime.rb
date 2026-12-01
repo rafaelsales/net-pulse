@@ -5,8 +5,9 @@ module Downtime
   UTC_OFFSET = ENV.fetch('UTC_OFFSET', '-03:00')
   PING_INTERVAL_S = 60
   POWER_GAP_S = 120
-  MAINTENANCE_HOURS = (2...4)
-  MAINTENANCE_MAX_S = 600
+  # Daily Starlink reboots and short overnight blips aren't counted as outages.
+  MAINTENANCE_HOURS = { 'internet' => (0...6), 'power' => (2...4) }.freeze
+  MAINTENANCE_MAX_S = { 'internet' => 600, 'power' => 599 }.freeze
   STARLINK_IP = '192.168.100.1'
   WEATHER_COLUMNS = %w[
     weather_temperature_celsius weather_humidity_percentage weather_precipitation_mm
@@ -36,8 +37,10 @@ module Downtime
     Time.new(*date_str.split('-').map(&:to_i), 0, 0, 0, UTC_OFFSET).utc
   end
 
-  def maintenance?(started_at, ended_at)
-    MAINTENANCE_HOURS.cover?(local(started_at).hour) && (ended_at - started_at) < MAINTENANCE_MAX_S
+  def maintenance?(kind, started_at, ended_at)
+    return false unless MAINTENANCE_HOURS.fetch(kind).cover?(local(started_at).hour)
+
+    (ended_at - started_at) <= MAINTENANCE_MAX_S.fetch(kind)
   end
 
   def failure_kind(row)
@@ -92,7 +95,7 @@ module Downtime
       'started_at' => span[:started_at],
       'ended_at' => ended_at,
       'duration_s' => (ended_at - span[:started_at]).to_i,
-      'maintenance' => maintenance?(span[:started_at], ended_at) ? 1 : 0,
+      'maintenance' => maintenance?(span[:kind], span[:started_at], ended_at) ? 1 : 0,
       'router_state' => span[:rows].map { |r| r['router_state'] }.compact.first,
       **WEATHER_COLUMNS.to_h { |c| [c, weather_row[c]] }
     }

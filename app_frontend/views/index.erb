@@ -407,7 +407,7 @@
           </div>
           <div class="legend-item">
             <div class="legend-color" style="background: #ababab"></div>
-            <span>Maintenance (02-04h, &lt;10min)</span>
+            <span>Maintenance (internet &le;10min 00-06h, power &lt;10min 02-04h)</span>
           </div>
           <div class="legend-item">
             <div class="legend-color" style="background: #000000"></div>
@@ -467,7 +467,7 @@
       const [start, end, kind, maintenance, temp, precip] = dt;
       const label = maintenance ? 'Maintenance' : (kind === 'power' ? 'Power outage' : 'Internet outage');
       const weather = temp != null ? ` • ${Math.round(temp)}°C ${precip}mm` : '';
-      return `${label}: ${hhmm(start)}–${hhmm(end)} (${formatDuration(end - start)})${weather}`;
+      return `${hhmm(start)}–${hhmm(end)} ${label} (${formatDuration(end - start)})${weather}`;
     }
 
     function formatDayLabel(key) {

@@ -8,8 +8,9 @@ We ping a few reliable public DNS (Cloudflare, Google and NIC.br) every
 minute - if all of them are unreachable, the connection is down. We then ping
 the Starlink dish (192.168.100.1): if it answers it's an internet outage,
 otherwise it's a power outage. Gaps in the data (the Pi itself had no power)
-also count as power outages. Outages starting 02:00-04:00 (UTC_OFFSET, default
--03:00) and lasting under 10min are the daily maintenance reboot.
+also count as power outages. Maintenance (not counted as outages): internet
+outages of up to 10min starting 00:00-06:00, and power outages under 10min
+starting 02:00-04:00 (UTC_OFFSET, default -03:00).
 
 ### Data retention
 
