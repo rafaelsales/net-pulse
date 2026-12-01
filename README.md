@@ -16,16 +16,16 @@ isn't affected by a spotty WiFi connection.
 
 ## How to setup
 
-1. Install Ruby - `sudo apt-get install ruby ruby-dev`
-1. Clone the repo on the computer that will running the daemon
-1. Install dependencies: `gem install bundler && bundle install`
-1. Copy `.env.sample` to `.env` and customize the environment variables
-1. Run `./probe` to start/test the app
-   If the app works ok, press `CTRL+C` to stop.
-   It's recommended to simulate a broken connection to make sure everything works.
-1. Run `./install-systemd-service.sh` to install the daemon on SystemD
+My Pi is provisioned by an Ansible role in my (private) machine-setup repo: it
+installs the gems, writes `app_probe/.env`, installs `grpcurl`, the
+`probe`/`frontend` systemd units and an haproxy on :80. To set it up by hand:
 
-Done - the app should now be running and will always start on reboot.
+1. `sudo apt-get install ruby ruby-dev bundler build-essential sqlite3`
+1. Clone the repo and run `bundle install` in `app_probe/` and `app_frontend/`
+1. Copy `app_probe/.env.sample` to `app_probe/.env` and set your coordinates
+1. Run `bin/probe` and `bin/frontend` (or wrap them in systemd units)
+
+Deploy code changes with `bin/deploy.sh` (git pull + restart on the Pi).
 
 ### Logging
 
