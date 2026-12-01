@@ -231,7 +231,8 @@
       white-space: pre-line;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
       display: none;
-      max-width: 420px;
+      width: max-content;
+      max-width: min(460px, calc(100vw - 24px));
     }
 
     .tooltip.visible {
@@ -635,8 +636,8 @@
 
     function positionTooltip(e) {
       const rect = tooltip.getBoundingClientRect();
-      tooltip.style.left = Math.min(e.clientX + 12, window.innerWidth - rect.width - 12) + 'px';
-      tooltip.style.top = Math.min(e.clientY + 12, window.innerHeight - rect.height - 12) + 'px';
+      tooltip.style.left = Math.max(12, Math.min(e.clientX + 12, window.innerWidth - rect.width - 12)) + 'px';
+      tooltip.style.top = Math.max(12, Math.min(e.clientY + 12, window.innerHeight - rect.height - 12)) + 'px';
     }
 
     function setupTooltip(container, selector, textFor) {
