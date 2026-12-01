@@ -4,8 +4,9 @@ require 'sqlite3'
 require 'dotenv/load'
 require 'net/http'
 require 'json'
+require_relative 'compactor'
 
-DATABASE_PATH = File.join(__dir__, '..', 'db', 'pings.db')
+DATABASE_PATH = ENV.fetch('DATABASE_PATH', File.join(__dir__, '..', 'db', 'pings.db'))
 
 LATITUDE = ENV.fetch('LATITUDE', '-24.00').to_f
 LONGITUDE = ENV.fetch('LONGITUDE', '-47.00').to_f
@@ -16,10 +17,12 @@ class PingTracker
     @db = SQLite3::Database.new(DATABASE_PATH)
     @db.busy_timeout = 5000  # Wait up to 5 seconds if database is locked
     @db.execute('PRAGMA journal_mode=WAL') # Enable WAL mode for better concurrent access
+    @compactor = Compactor.new(SQLite3::Database.new(DATABASE_PATH).tap { |d| d.busy_timeout = 5000 })
   end
 
   def run_forever
     loop do
+      compact
       ping = Internet.new.check
       weather = Weather.new.fetch
       record_ping(ping, weather)
@@ -35,14 +38,25 @@ class PingTracker
 
   private
 
+  def compact
+    cutoff = @compactor.cutoff
+    return if cutoff == @last_cutoff
+
+    days = @compactor.run
+    warn "Compacted #{days} day(s) of pings older than #{cutoff}" if days.positive?
+    @last_cutoff = cutoff
+  rescue => e
+    warn "Compaction failed: #{e.class}: #{e.message}"
+  end
+
   def record_ping(ping, weather)
     @db.execute(
       <<-SQL,
         INSERT INTO pings
-          (datetime, success, dns_ip, dns_latency, router_state,
+          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable,
            weather_temperature_celsius, weather_humidity_percentage,
            weather_precipitation_mm, weather_wind_speed_kmh, weather_cloud_cover_percentage)
-          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?)
       SQL
       [
         Time.now.utc.strftime('%Y-%m-%d %H:%M:%S'),
@@ -50,6 +64,7 @@ class PingTracker
         ping.fetch(:dns_ip),
         ping.fetch(:dns_latency),
         ping.fetch(:router_state),
+        ping.fetch(:starlink_reachable),
         weather.fetch(:temperature_celsius),
         weather.fetch(:humidity_percentage),
         weather.fetch(:precipitation_mm),
@@ -82,12 +97,21 @@ class Internet
     end
 
     success = result.fetch(:success)
+    if success
+      return {
+        timestamp:, success:, dns_ip: result.fetch(:ip), dns_latency: result.fetch(:latency),
+        router_state: nil, starlink_reachable: nil
+      }
+    end
+
+    starlink_reachable = ping(Downtime::STARLINK_IP, timeout: 1).fetch(:success)
     {
       timestamp:,
       success:,
-      dns_ip: success ? result.fetch(:ip) : nil,
-      dns_latency: success ? result.fetch(:latency) : nil,
-      router_state: success ? nil : fetch_router_state,
+      dns_ip: nil,
+      dns_latency: nil,
+      router_state: starlink_reachable ? fetch_router_state : nil,
+      starlink_reachable: starlink_reachable ? 1 : 0,
     }
   end
 
@@ -104,8 +128,8 @@ class Internet
 
   private
 
-  def ping(ip)
-    os_timeout = RbConfig::CONFIG['host_os'] =~ /linux/i ? TIMEOUT : TIMEOUT * 1000
+  def ping(ip, timeout: TIMEOUT)
+    os_timeout = RbConfig::CONFIG['host_os'] =~ /linux/i ? timeout : timeout * 1000
 
     output = `ping -c #{ATTEMPTS} -W #{os_timeout} #{ip} 2>&1`
     success = !(output =~ /100(\.0)?% packet loss/)

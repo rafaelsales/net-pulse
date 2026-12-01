@@ -4,9 +4,18 @@ A daemon service that notifies on Twitter when your ISP is down.
 
 ### How we verify that the ISP is working?
 
-We ping a few reliable public DNS (Cloudflare and Google Primary and Secondary)
-every 30s - if all those public DNS services are unreachable, that means
-your connection is down.
+We ping a few reliable public DNS (Cloudflare, Google and NIC.br) every
+minute - if all of them are unreachable, the connection is down. We then ping
+the Starlink dish (192.168.100.1): if it answers it's an internet outage,
+otherwise it's a power outage. Gaps in the data (the Pi itself had no power)
+also count as power outages. Outages starting 02:00-04:00 (UTC_OFFSET, default
+-03:00) and lasting under 10min are the daily maintenance reboot.
+
+### Data retention
+
+Raw per-minute pings are kept for 7 days. Older days are compacted by the
+probe into `downtimes` (each outage, with weather) and `daily_stats` (latency
+min/avg/p90/max per day). Run `ruby db/setup.rb` after pulling schema changes.
 
 ## Recommended Setup
 

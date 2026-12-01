@@ -5,17 +5,14 @@ require 'sinatra'
 require 'sqlite3'
 require 'json'
 require 'time'
+require_relative '../lib/downtime'
 
-DATABASE_PATH = File.join(__dir__, '..', 'db', 'pings.db')
-
-# Ping interval in seconds (probes run every 30s)
-PING_INTERVAL = 30
-# Gap threshold to consider power outage (2 minutes without data)
-POWER_OUTAGE_GAP = 120
+DATABASE_PATH = ENV.fetch('DATABASE_PATH', File.join(__dir__, '..', 'db', 'pings.db'))
+DNS_IPS = ['1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '200.160.2.3', '200.160.0.5'].freeze
 
 configure do
   set :bind, '0.0.0.0'
-  set :port, 4001
+  set :port, ENV.fetch('PORT', 4001).to_i
   set :environment, :production
   set :permitted_hosts, []
 end
@@ -24,179 +21,129 @@ helpers do
   def db
     @db ||= SQLite3::Database.new(DATABASE_PATH, readonly: true).tap do |d|
       d.results_as_hash = true
-      d.busy_timeout = 5000  # Wait up to 5 seconds if database is locked
+      d.busy_timeout = 5000
     end
   end
 
   def fetch_pings
     db.execute(<<-SQL)
-      SELECT
-        id, datetime, success, dns_ip, dns_latency, router_state,
-        weather_temperature_celsius, weather_humidity_percentage,
-        weather_precipitation_mm, weather_wind_speed_kmh, weather_cloud_cover_percentage
+      SELECT datetime, success, dns_ip, dns_latency, starlink_reachable,
+             #{Downtime::WEATHER_COLUMNS.join(', ')}
       FROM pings
-      ORDER BY datetime DESC
+      ORDER BY datetime
     SQL
   end
 
-  def detect_firmware_update?(router_state)
-    return false if router_state.nil? || router_state.empty?
-    state = JSON.parse(router_state) rescue nil
-    return false unless state
-    # Starlink reports software update in dishGetStatus
-    state.to_s.downcase.include?('software_update') ||
-      state.to_s.downcase.include?('updating') ||
-      state.to_s.downcase.include?('reboot')
-  end
-
-  def ping_color(ping, prev_ping)
-    # Check for power outage (gap in data)
-    if prev_ping && power_outage?(ping, prev_ping)
-      return '#000000' # Black
-    end
-
-    # Check connectivity
-    if ping['success'] == 0
-      # Check if firmware update
-      if detect_firmware_update?(ping['router_state'])
-        return '#ababab' # Gray
-      end
-      return '#e70202' # Red
-    end
-
-    # Latency-based colors
-    latency = ping['dns_latency'].to_i
-    case latency
-    when 0..30 then '#1c7c2f' # Forest Green
-    when 31..60 then '#41a455' # Chateau Green
-    when 61..120 then '#FFE711' # Yellow
-    else '#FF9800' # Orange
+  def fetch_downtimes
+    db.execute('SELECT * FROM downtimes ORDER BY started_at').map do |d|
+      d.merge('started_at' => Downtime.parse_utc(d['started_at']), 'ended_at' => Downtime.parse_utc(d['ended_at']))
     end
   end
 
-  def parse_utc(datetime_str)
-    Time.parse(datetime_str + ' UTC')
+  def fetch_daily_stats
+    db.execute('SELECT * FROM daily_stats ORDER BY date')
   end
 
-  def power_outage?(ping, prev_ping)
-    return false unless prev_ping
-    current = parse_utc(ping['datetime'])
-    previous = parse_utc(prev_ping['datetime'])
-    (previous - current).abs > POWER_OUTAGE_GAP
+  def downtime_json(d)
+    [
+      d['started_at'].to_i, d['ended_at'].to_i, d['kind'], d['maintenance'],
+      d['weather_temperature_celsius'], d['weather_precipitation_mm']
+    ]
   end
 
-  def find_last_power_outage(pings)
-    pings.each_cons(2) do |current, prev|
-      if power_outage?(current, prev)
-        return parse_utc(current['datetime'])
-      end
+  def ping_json(ping)
+    t = Downtime.parse_utc(ping['datetime']).to_i
+    return [t, ping['starlink_reachable'] == 0 ? -2 : -1] if ping['success'] == 0
+
+    [t, ping['dns_latency'].to_i, DNS_IPS.index(ping['dns_ip']) || ping['dns_ip']]
+  end
+
+  # Weather only changes every ~15 min, so send it once per change.
+  def weather_json(pings)
+    last = nil
+    pings.filter_map do |ping|
+      values = Downtime::WEATHER_COLUMNS.map { |c| ping[c] }
+      next if values.first.nil?
+      next if values == last
+
+      last = values
+      [Downtime.parse_utc(ping['datetime']).to_i, *values]
     end
-    nil
   end
 
-  def find_last_connectivity_loss(pings)
-    ping = pings.find { |p| p['success'] == 0 && !detect_firmware_update?(p['router_state']) }
-    ping ? parse_utc(ping['datetime']) : nil
+  def days_json(daily_stats, downtimes)
+    by_day = downtimes.group_by { |d| Downtime.local_date(d['started_at']) }
+    dates = (daily_stats.map { |s| s['date'] } + by_day.keys).uniq.sort
+    stats = daily_stats.to_h { |s| [s['date'], s] }
+    dates.map do |date|
+      s = stats[date] || {}
+      {
+        date:, pings: s['ping_count'], failed: s['failed_count'],
+        latency: [s['latency_min'], s['latency_avg'], s['latency_p90'], s['latency_max']],
+        internet_s: s['internet_downtime_s'], power_s: s['power_downtime_s'],
+        downtimes: (by_day[date] || []).map { |d| downtime_json(d) }
+      }
+    end
   end
 
-  def find_last_firmware_update(pings)
-    ping = pings.find { |p| p['success'] == 0 && detect_firmware_update?(p['router_state']) }
-    ping ? parse_utc(ping['datetime']) : nil
+  def last_downtime(downtimes, kind: nil, maintenance: 0)
+    downtimes.reverse.find do |d|
+      next false unless d['maintenance'] == maintenance
+      next false if kind && d['kind'] != kind
+
+      true
+    end&.fetch('ended_at')
   end
 
   def time_ago(time)
     return 'Never' unless time
+
     seconds = Time.now.utc - time
     return 'just now' if seconds < 60
 
     minutes = (seconds / 60).to_i
     return "#{minutes}m ago" if minutes < 60
 
-    hours = (minutes / 60).to_i
+    hours = minutes / 60
     return "#{hours}h ago" if hours < 24
 
-    days = (hours / 24).to_i
-    "#{days}d ago"
+    "#{hours / 24}d ago"
   end
 
   def current_weather(pings)
-    latest = pings.first
-    return nil unless latest && latest['weather_temperature_celsius']
+    latest = pings.last
+    return unless latest
+    return unless latest['weather_temperature_celsius']
 
-    temp = latest['weather_temperature_celsius'].round
-    humidity = latest['weather_humidity_percentage']
-    precipitation = latest['weather_precipitation_mm']
-    clouds = latest['weather_cloud_cover_percentage']
-    wind = latest['weather_wind_speed_kmh']
-
-    # Build weather display in same order as tooltip
-    # Line 1: temp, humidity, wind
-    line1_parts = []
-    line1_parts << "#{temp}°C"
-    line1_parts << "#{humidity}% humidity" if humidity
-    line1_parts << "#{wind.round}km/h wind" if wind
-
-    # Line 2: clouds, precipitation
-    line2_parts = []
-    line2_parts << "#{clouds}% clouds" if clouds
-    line2_parts << "#{precipitation}mm precipitation" if precipitation
-
-    # Combine all parts with separator
-    [line1_parts.join(' • '), line2_parts.join(' • ')].reject(&:empty?).join(' • ')
-  end
-
-  def group_pings_by_day(pings)
-    pings.group_by do |ping|
-      parse_utc(ping['datetime']).strftime('%Y-%m-%d')
-    end.sort_by { |date, _| date }.reverse.to_h
-  end
-
-  def group_pings_by_day_and_hour(pings)
-    # First group by day
-    by_day = pings.group_by do |ping|
-      parse_utc(ping['datetime']).strftime('%Y-%m-%d')
-    end.sort_by { |date, _| date }.reverse.to_h
-
-    # Then group each day's pings by hour, with earlier pings first within each hour
-    by_day.transform_values do |day_pings|
-      day_pings.group_by do |ping|
-        parse_utc(ping['datetime']).hour
-      end.sort_by { |hour, _| hour }.reverse.to_h.transform_values(&:reverse)
-    end
-  end
-
-  def format_day_label(date_str)
-    date = Date.parse(date_str)
-    today = Date.today
-
-    if date == today
-      'Today'
-    elsif date == today - 1
-      'Yesterday'
-    else
-      date.strftime('%b %d')
-    end
-  end
-
-  def format_hour_label(hour)
-    format('%02d:00', hour)
+    parts = ["#{latest['weather_temperature_celsius'].round}°C"]
+    parts << "#{latest['weather_humidity_percentage']}% humidity" if latest['weather_humidity_percentage']
+    parts << "#{latest['weather_wind_speed_kmh'].round}km/h wind" if latest['weather_wind_speed_kmh']
+    parts << "#{latest['weather_cloud_cover_percentage']}% clouds" if latest['weather_cloud_cover_percentage']
+    parts << "#{latest['weather_precipitation_mm']}mm precipitation" if latest['weather_precipitation_mm']
+    parts.join(' • ')
   end
 end
 
 get '/' do
-  @pings = fetch_pings
+  pings = fetch_pings
+  stored = fetch_downtimes
+  recent = Downtime.reject_known(Downtime.detect(pings), stored)
+  all_downtimes = (stored + recent).sort_by { |d| d['started_at'] }
+  raw_from = pings.first && Downtime.parse_utc(pings.first['datetime'])
 
-  # Enrich pings with colors calculated on the backend
-  @pings_with_colors = @pings.each_with_index.map do |ping, i|
-    prev_ping = i < @pings.length - 1 ? @pings[i + 1] : nil
-    ping.merge('color' => ping_color(ping, prev_ping))
-  end
+  @data = {
+    offset_s: Time.now.getlocal(Downtime::UTC_OFFSET).utc_offset,
+    dns_ips: DNS_IPS,
+    pings: pings.map { |p| ping_json(p) },
+    weather: weather_json(pings),
+    downtimes: all_downtimes.select { |d| raw_from && d['ended_at'] > raw_from }.map { |d| downtime_json(d) },
+    days: days_json(fetch_daily_stats, stored.select { |d| raw_from.nil? || d['started_at'] < raw_from })
+  }.to_json
 
-  @pings_json = @pings_with_colors.to_json
-  @last_power_outage = find_last_power_outage(@pings)
-  @last_connectivity_loss = find_last_connectivity_loss(@pings)
-  @last_firmware_update = find_last_firmware_update(@pings)
-  @current_weather = current_weather(@pings)
+  @last_power_outage = last_downtime(all_downtimes, kind: 'power')
+  @last_connectivity_loss = last_downtime(all_downtimes, kind: 'internet')
+  @last_maintenance = last_downtime(all_downtimes, maintenance: 1)
+  @current_weather = current_weather(pings)
 
   erb :index
 end

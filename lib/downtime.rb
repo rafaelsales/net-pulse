@@ -1,0 +1,107 @@
+# frozen_string_literal: true
+
+module Downtime
+  # Brazil has no DST, so a fixed offset is enough and avoids a tzinfo dependency.
+  UTC_OFFSET = ENV.fetch('UTC_OFFSET', '-03:00')
+  PING_INTERVAL_S = 60
+  POWER_GAP_S = 120
+  MAINTENANCE_HOURS = (2...4)
+  MAINTENANCE_MAX_S = 600
+  STARLINK_IP = '192.168.100.1'
+  WEATHER_COLUMNS = %w[
+    weather_temperature_celsius weather_humidity_percentage weather_precipitation_mm
+    weather_wind_speed_kmh weather_cloud_cover_percentage
+  ].freeze
+
+  module_function
+
+  def parse_utc(str)
+    y, mo, d, h, mi, s = str.scan(/\d+/).map(&:to_i)
+    Time.utc(y, mo, d, h, mi, s)
+  end
+
+  def format_utc(time)
+    time.utc.strftime('%Y-%m-%d %H:%M:%S')
+  end
+
+  def local(time)
+    Time.at(time.to_i, in: UTC_OFFSET)
+  end
+
+  def local_date(time)
+    local(time).strftime('%Y-%m-%d')
+  end
+
+  def local_midnight(date_str)
+    Time.new(*date_str.split('-').map(&:to_i), 0, 0, 0, UTC_OFFSET).utc
+  end
+
+  def maintenance?(started_at, ended_at)
+    MAINTENANCE_HOURS.cover?(local(started_at).hour) && (ended_at - started_at) < MAINTENANCE_MAX_S
+  end
+
+  def failure_kind(row)
+    row['starlink_reachable'] == 0 ? 'power' : 'internet'
+  end
+
+  # rows: ping hashes ordered by datetime ASC. Returns downtime hashes with Time spans.
+  def detect(rows)
+    downtimes = []
+    open = nil
+    prev = nil
+
+    close = lambda do |ended_at|
+      next unless open
+
+      downtimes << finalize(open, ended_at)
+      open = nil
+    end
+
+    rows.each do |row|
+      t = parse_utc(row['datetime'])
+
+      if prev
+        prev_t = parse_utc(prev['datetime'])
+        if t - prev_t > POWER_GAP_S
+          close.call(prev_t + PING_INTERVAL_S)
+          downtimes << finalize({ kind: 'power', started_at: prev_t + PING_INTERVAL_S, rows: [], before: prev, after: row }, t)
+        end
+      end
+
+      if row['success'] == 0
+        kind = failure_kind(row)
+        close.call(t) if open && open[:kind] != kind
+        open ||= { kind:, started_at: t, rows: [], before: prev }
+        open[:rows] << row
+      else
+        open[:after] = row if open
+        close.call(t)
+      end
+
+      prev = row
+    end
+
+    close.call(parse_utc(prev['datetime']) + PING_INTERVAL_S) if open
+    downtimes
+  end
+
+  def finalize(span, ended_at)
+    weather_row = [span[:before], span[:after]].compact.find { |r| r['weather_temperature_celsius'] } || {}
+    {
+      'kind' => span[:kind],
+      'started_at' => span[:started_at],
+      'ended_at' => ended_at,
+      'duration_s' => (ended_at - span[:started_at]).to_i,
+      'maintenance' => maintenance?(span[:started_at], ended_at) ? 1 : 0,
+      'router_state' => span[:rows].map { |r| r['router_state'] }.compact.first,
+      **WEATHER_COLUMNS.to_h { |c| [c, weather_row[c]] }
+    }
+  end
+
+  # Drops detected downtimes that start inside an already-known downtime.
+  def reject_known(detected, known)
+    detected.reject do |d|
+      known.any? { |k| k['started_at'] <= d['started_at'] && d['started_at'] < k['ended_at'] }
+    end
+  end
+end

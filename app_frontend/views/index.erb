@@ -108,9 +108,9 @@
       border-radius: 2px;
     }
 
-    .stat-icon.outage { background: transparent; border: 1px solid var(--border); }
+    .stat-icon.outage { background: #000000; border: 1px solid var(--border); }
     .stat-icon.connectivity { background: #e70202; }
-    .stat-icon.firmware { background: #ababab; }
+    .stat-icon.maintenance { background: #ababab; }
     .stat-icon.weather { background: var(--accent); }
 
     main {
@@ -237,7 +237,7 @@
       white-space: pre-line;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
       display: none;
-      max-width: 300px;
+      max-width: 420px;
     }
 
     .tooltip.visible {
@@ -265,6 +265,77 @@
       border-radius: 2px;
     }
 
+    .history-container {
+      margin-top: 24px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-weight: 500;
+      margin-bottom: 12px;
+    }
+
+    .heatmap {
+      display: grid;
+      grid-template-rows: 10px repeat(7, 12px);
+      grid-auto-flow: column;
+      grid-auto-columns: 12px;
+      gap: 2px;
+    }
+
+    .heatmap-labels {
+      display: grid;
+      grid-template-rows: 10px repeat(7, 12px);
+      gap: 2px;
+      font-size: 8px;
+      color: var(--text-muted);
+      line-height: 12px;
+      text-align: right;
+    }
+
+    .heatmap-wrap {
+      display: flex;
+      gap: 6px;
+    }
+
+    .month-label {
+      font-size: 8px;
+      color: var(--text-muted);
+      line-height: 10px;
+      white-space: nowrap;
+      overflow: visible;
+    }
+
+    .day-square {
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      position: relative;
+      cursor: pointer;
+    }
+
+    .day-square.empty {
+      background: var(--bg-tertiary);
+    }
+
+    .day-square.power::after {
+      content: '';
+      position: absolute;
+      top: 1px;
+      right: 1px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #000000;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6);
+    }
+
+    .day-square:hover {
+      transform: scale(1.6);
+      z-index: 10;
+    }
+
     .empty-state {
       text-align: center;
       padding: 60px 20px;
@@ -290,13 +361,13 @@
         </div>
         <div class="stat">
           <span class="stat-icon connectivity"></span>
-          <span class="stat-label">Connectivity loss:</span>
+          <span class="stat-label">Internet outage:</span>
           <span class="stat-value"><%= time_ago(@last_connectivity_loss) %></span>
         </div>
         <div class="stat">
-          <span class="stat-icon firmware"></span>
-          <span class="stat-label">Firmware update:</span>
-          <span class="stat-value"><%= time_ago(@last_firmware_update) %></span>
+          <span class="stat-icon maintenance"></span>
+          <span class="stat-label">Maintenance:</span>
+          <span class="stat-value"><%= time_ago(@last_maintenance) %></span>
         </div>
         <% if @current_weather %>
         <div class="stat">
@@ -332,16 +403,30 @@
           </div>
           <div class="legend-item">
             <div class="legend-color" style="background: #e70202"></div>
-            <span>No connectivity</span>
+            <span>Internet outage</span>
           </div>
           <div class="legend-item">
             <div class="legend-color" style="background: #ababab"></div>
-            <span>Firmware update</span>
+            <span>Maintenance (02-04h, &lt;10min)</span>
           </div>
           <div class="legend-item">
             <div class="legend-color" style="background: #000000"></div>
             <span>Power outage</span>
           </div>
+        </div>
+      </div>
+      <div class="grid-container history-container" id="history" hidden>
+        <div class="section-title">History (daily)</div>
+        <div class="heatmap-wrap">
+          <div class="heatmap-labels"><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span><span>Sun</span></div>
+          <div class="heatmap" id="heatmap"></div>
+        </div>
+        <div class="legend">
+          <div class="legend-item"><div class="legend-color" style="background: #1c7c2f"></div><span>No internet outage</span></div>
+          <div class="legend-item"><div class="legend-color" style="background: #FFE711"></div><span>&lt;5min</span></div>
+          <div class="legend-item"><div class="legend-color" style="background: #FF9800"></div><span>&lt;30min</span></div>
+          <div class="legend-item"><div class="legend-color" style="background: #e70202"></div><span>30min+</span></div>
+          <div class="legend-item"><div class="legend-color day-square power" style="background: #1c7c2f"></div><span>Power outage</span></div>
         </div>
       </div>
     </div>
@@ -350,106 +435,104 @@
   <div class="tooltip" id="tooltip"></div>
 
   <script>
-    const pings = <%= @pings_json %>;
+    const DATA = <%= @data %>;
+    const OFFSET = DATA.offset_s;
+    const COLORS = { power: '#000000', internet: '#e70202', maintenance: '#ababab' };
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-    function parseUTC(datetimeStr) {
-      return new Date(datetimeStr + 'Z');
+    // Dates shifted by the server's UTC offset; always read them with getUTC*.
+    const local = epoch => new Date((epoch + OFFSET) * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    const dateKey = d => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    const hhmm = epoch => { const d = local(epoch); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
+
+    function latencyColor(ms) {
+      if (ms <= 30) return '#1c7c2f';
+      if (ms <= 60) return '#41a455';
+      if (ms <= 120) return '#FFE711';
+      return '#FF9800';
     }
 
-    function getPingColor(ping) {
-      // Color is now calculated on the backend
-      return ping.color || '#000000';
+    function downtimeColor(dt) {
+      return dt[3] ? COLORS.maintenance : COLORS[dt[2]];
     }
 
-    function formatTooltip(ping) {
-      // Use the previous/existing date formatting (local time, human-readable)
-      const localDate = parseUTC(ping.datetime);
-      const dateStr = [
-        localDate.toISOString().slice(0, 10),
-        localDate.toTimeString().slice(0, 8)
-      ].join(' • ');
+    function formatDuration(seconds) {
+      const m = Math.round(seconds / 60);
+      return m < 60 ? `${m}min` : `${Math.floor(m / 60)}h${pad(m % 60)}`;
+    }
 
-      // Connection info logic (Ruby order)
-      let connectionInfo;
-      if (ping.success === 1) {
-        connectionInfo = [`${ping.dns_latency}ms`, `DNS: ${ping.dns_ip}`].join(' • ');
+    function describeDowntime(dt) {
+      const [start, end, kind, maintenance, temp, precip] = dt;
+      const label = maintenance ? 'Maintenance' : (kind === 'power' ? 'Power outage' : 'Internet outage');
+      const weather = temp != null ? ` • ${Math.round(temp)}°C ${precip}mm` : '';
+      return `${label}: ${hhmm(start)}–${hhmm(end)} (${formatDuration(end - start)})${weather}`;
+    }
+
+    function formatDayLabel(key) {
+      const today = dateKey(local(Date.now() / 1000));
+      const yesterday = dateKey(local(Date.now() / 1000 - 86400));
+      if (key === today) return 'Today';
+      if (key === yesterday) return 'Yesterday';
+      const [, m, d] = key.split('-').map(Number);
+      return `${MONTHS[m - 1]} ${d}`;
+    }
+
+    function weatherAt(epoch) {
+      let lo = 0, hi = DATA.weather.length - 1, found = null;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (DATA.weather[mid][0] <= epoch) { found = DATA.weather[mid]; lo = mid + 1; } else { hi = mid - 1; }
+      }
+      if (!found) return '';
+      const [, temp, humidity, precip, wind, clouds] = found;
+      return [
+        `${Math.round(temp)}°C • ${humidity}% humidity • ${Math.round(wind)} km/h wind`,
+        `${clouds}% clouds • ${precip}mm precipitation`
+      ].join('\n');
+    }
+
+    const pingByMinute = new Map(DATA.pings.map(p => [Math.floor(p[0] / 60), p]));
+    const downtimeByMinute = new Map();
+    DATA.downtimes.forEach(dt => {
+      for (let m = Math.floor(dt[0] / 60); m < Math.ceil(dt[1] / 60); m++) downtimeByMinute.set(m, dt);
+    });
+
+    function minuteColor(minute) {
+      const ping = pingByMinute.get(minute);
+      const dt = downtimeByMinute.get(minute);
+      if (ping && ping[1] >= 0) return latencyColor(ping[1]);
+      if (dt) return downtimeColor(dt);
+      if (ping) return ping[1] === -2 ? COLORS.power : COLORS.internet;
+      return null;
+    }
+
+    function minuteTooltip(minute) {
+      const epoch = minute * 60;
+      const d = local(epoch);
+      const header = `${dateKey(d)} • ${hhmm(epoch)}`;
+      const ping = pingByMinute.get(minute);
+      const dt = downtimeByMinute.get(minute);
+      const lines = [header];
+      if (ping && ping[1] >= 0) {
+        const dns = typeof ping[2] === 'number' ? DATA.dns_ips[ping[2]] : ping[2];
+        lines.push(`${ping[1]}ms • DNS: ${dns}`);
+      } else if (dt) {
+        lines.push(describeDowntime(dt));
+      } else if (ping) {
+        lines.push(ping[1] === -2 ? 'Starlink unreachable' : 'No connection');
       } else {
-        connectionInfo = ' • No connection';
+        lines.push('No data');
       }
-
-      // Weather info logic (block included only if temperature is present, Ruby order)
-      let weatherInfo = '';
-      if (ping.weather_temperature_celsius != null) {
-        weatherInfo = [
-          [
-            `${Math.round(ping.weather_temperature_celsius)}°C`,
-            `${ping.weather_humidity_percentage}% humidity`,
-            `${Math.round(ping.weather_wind_speed_kmh)} km/h wind`
-          ].join(' • '),
-          [
-            `${ping.weather_cloud_cover_percentage}% clouds`,
-            `${ping.weather_precipitation_mm}mm precipitation`
-          ].join(' • ')
-        ].join('\n');
-      }
-
-      // Join all sections, as in Ruby
-      return [dateStr, connectionInfo, weatherInfo].filter(x => x).join('\n');
-    }
-
-    function formatDayLabel(date) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-      const d = new Date(date);
-      d.setHours(0, 0, 0, 0);
-
-      if (d.getTime() === today.getTime()) return 'Today';
-      if (d.getTime() === yesterday.getTime()) return 'Yesterday';
-      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    }
-
-    function formatHourLabel(hour) {
-      return String(hour).padStart(2, '0') + ':00';
-    }
-
-    function groupPingsByDayAndHour(pings) {
-      const byDayHour = new Map();
-
-      pings.forEach(ping => {
-        const localDate = parseUTC(ping.datetime);
-        const dayKey = localDate.toDateString();
-        const hour = localDate.getHours();
-
-        if (!byDayHour.has(dayKey)) {
-          byDayHour.set(dayKey, new Map());
-        }
-        const dayMap = byDayHour.get(dayKey);
-        if (!dayMap.has(hour)) {
-          dayMap.set(hour, []);
-        }
-        dayMap.get(hour).push(ping);
-      });
-
-      // Sort days descending (most recent first)
-      const sortedDays = [...byDayHour.entries()].sort((a, b) => {
-        return new Date(b[0]) - new Date(a[0]);
-      });
-
-      // Sort hours descending within each day, but pings ascending within each hour
-      return sortedDays.map(([day, hourMap]) => {
-        const sortedHours = [...hourMap.entries()]
-          .sort((a, b) => b[0] - a[0])
-          .map(([hour, hourPings]) => [hour, hourPings.reverse()]);
-        return [day, sortedHours];
-      });
+      const weather = weatherAt(epoch);
+      if (weather) lines.push(weather);
+      return lines.join('\n');
     }
 
     function renderGrid() {
       const container = document.getElementById('days-grid');
-
-      if (pings.length === 0) {
+      if (DATA.pings.length === 0) {
         container.innerHTML = `
           <div class="empty-state">
             <h2>No ping data yet</h2>
@@ -459,94 +542,125 @@
         return;
       }
 
-      const grouped = groupPingsByDayAndHour(pings);
-      let html = '';
-
-      // Add minute indicator header
-      html += `<div class="minute-header">`;
-      html += `<div class="minute-header-spacer"></div>`;
-      html += `<div class="minute-header-hour-spacer"></div>`;
-      html += `<div class="minute-labels">`;
+      const firstMinute = Math.floor(DATA.pings[0][0] / 60);
+      const lastMinute = Math.floor(Date.now() / 60000);
+      let html = `<div class="minute-header"><div class="minute-header-spacer"></div><div class="minute-header-hour-spacer"></div><div class="minute-labels">`;
       for (let m = 0; m < 60; m++) {
-        // Position based on 12px squares + 2px gaps = 14px per minute, +6px to center on box
-        const pos = m * 14 + 6;
-        html += `<span class="minute-label" style="left: ${pos}px">${m}</span>`;
+        html += `<span class="minute-label" style="left: ${m * 14 + 6}px">${m}</span>`;
       }
       html += `</div></div>`;
 
-      grouped.forEach(([day, hours]) => {
-        hours.forEach(([hour, hourPings], idx) => {
-          html += `<div class="hour-row">`;
-          html += `<div class="day-label${idx > 0 ? ' empty' : ''}">${formatDayLabel(day)}</div>`;
-          html += `<div class="hour-label">${formatHourLabel(hour)}</div>`;
-          html += `<div class="ping-grid">`;
-
-          // Create a map of minute -> ping for this hour
-          const pingsByMinute = new Map();
-          hourPings.forEach(ping => {
-            const minute = parseUTC(ping.datetime).getMinutes();
-            pingsByMinute.set(minute, ping);
-          });
-
-          // Find the last data point minute in this hour
-          const lastDataPointMinute = hourPings.length > 0
-            ? Math.max(...hourPings.map(p => parseUTC(p.datetime).getMinutes()))
-            : -1;
-
-          // Render all 60 minute slots
-          for (let m = 0; m < 60; m++) {
-            const ping = pingsByMinute.get(m);
-            if (ping) {
-              const color = getPingColor(ping);
-              const tooltip = formatTooltip(ping).replace(/"/g, '&quot;').replace(/\n/g, '\\n');
-              html += `<div class="ping-square" style="background-color: ${color}" data-tooltip="${tooltip}"></div>`;
-            } else if (m <= lastDataPointMinute) {
-              // Fill with black box before last data point (power outage)
-              html += `<div class="ping-square" style="background-color: #000000" data-tooltip="Power outage"></div>`;
-            } else {
-              // Keep empty after last data point (might be in the future)
-              html += `<div class="ping-square empty" data-tooltip="No data"></div>`;
-            }
-          }
-
-          html += `</div></div>`;
-        });
-      });
-
+      let currentDay = null;
+      for (let hour = Math.floor(lastMinute / 60); hour >= Math.floor(firstMinute / 60); hour--) {
+        const day = dateKey(local(hour * 3600));
+        const isFirstOfDay = day !== currentDay;
+        currentDay = day;
+        html += `<div class="hour-row">`;
+        html += `<div class="day-label${isFirstOfDay ? '' : ' empty'}">${formatDayLabel(day)}</div>`;
+        html += `<div class="hour-label">${pad(local(hour * 3600).getUTCHours())}:00</div>`;
+        html += `<div class="ping-grid">`;
+        for (let m = 0; m < 60; m++) {
+          const minute = hour * 60 + m;
+          const color = minute >= firstMinute && minute <= lastMinute ? minuteColor(minute) : null;
+          html += color
+            ? `<div class="ping-square" style="background-color: ${color}" data-minute="${minute}"></div>`
+            : `<div class="ping-square empty"></div>`;
+        }
+        html += `</div></div>`;
+      }
       container.innerHTML = html;
-      setupTooltips();
+      setupTooltip(container, '[data-minute]', el => minuteTooltip(Number(el.dataset.minute)));
     }
 
-    function setupTooltips() {
-      const tooltip = document.getElementById('tooltip');
-      const squares = document.querySelectorAll('.ping-square');
+    function dayColor(internetSeconds) {
+      const minutes = internetSeconds / 60;
+      if (minutes === 0) return '#1c7c2f';
+      if (minutes < 5) return '#FFE711';
+      if (minutes < 30) return '#FF9800';
+      return '#e70202';
+    }
 
-      squares.forEach(square => {
-        square.addEventListener('mouseenter', (e) => {
-          const tooltipText = square.getAttribute('data-tooltip');
-          // Replace literal \n with actual newlines
-          tooltip.textContent = tooltipText.replace(/\\n/g, '\n');
-          tooltip.classList.add('visible');
-          positionTooltip(e);
-        });
-        square.addEventListener('mousemove', positionTooltip);
-        square.addEventListener('mouseleave', () => {
-          tooltip.classList.remove('visible');
-        });
-      });
+    function realDowntimeSeconds(day, kind) {
+      return day.downtimes
+        .filter(dt => dt[2] === kind && !dt[3])
+        .reduce((sum, dt) => sum + (dt[1] - dt[0]), 0);
+    }
 
-      function positionTooltip(e) {
-        const x = e.clientX + 12;
-        const y = e.clientY + 12;
-        const tooltipRect = tooltip.getBoundingClientRect();
-        const maxX = window.innerWidth - tooltipRect.width - 12;
-        const maxY = window.innerHeight - tooltipRect.height - 12;
-        tooltip.style.left = Math.min(x, maxX) + 'px';
-        tooltip.style.top = Math.min(y, maxY) + 'px';
+    function dayTooltip(day) {
+      const [y, m, d] = day.date.split('-').map(Number);
+      const weekday = WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      const lines = [`${weekday}, ${MONTHS[m - 1]} ${d} ${y}`];
+      if (day.pings != null) {
+        lines.push(`${day.pings} pings • ${day.failed} failed`);
+        const [min, avg, p90, max] = day.latency;
+        if (min != null) lines.push(`Latency: min ${min} • avg ${Math.round(avg)} • p90 ${p90} • max ${max} ms`);
       }
+      day.downtimes.forEach(dt => lines.push(describeDowntime(dt)));
+      return lines.join('\n');
+    }
+
+    function renderHeatmap() {
+      if (DATA.days.length === 0) return;
+      document.getElementById('history').hidden = false;
+
+      const days = new Map(DATA.days.map(d => [d.date, d]));
+      const toDate = key => { const [y, m, d] = key.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+      const first = toDate(DATA.days[0].date);
+      const last = toDate(DATA.days[DATA.days.length - 1].date);
+      const cursor = new Date(first);
+      cursor.setUTCDate(cursor.getUTCDate() - ((cursor.getUTCDay() + 6) % 7));
+
+      let html = '';
+      while (cursor <= last) {
+        const weekEnd = new Date(cursor);
+        weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
+        const startsMonth = weekEnd.getUTCDate() <= 7 && weekEnd >= first;
+        html += `<div class="month-label">${startsMonth ? MONTHS[weekEnd.getUTCMonth()] : ''}</div>`;
+        for (let i = 0; i < 7; i++) {
+          const key = dateKey(cursor);
+          const day = days.get(key);
+          if (cursor < first || cursor > last) {
+            html += `<div></div>`;
+          } else if (!day) {
+            html += `<div class="day-square empty"></div>`;
+          } else {
+            const power = realDowntimeSeconds(day, 'power') > 0 ? ' power' : '';
+            const color = day.pings != null || day.downtimes.length ? dayColor(realDowntimeSeconds(day, 'internet')) : '';
+            html += `<div class="day-square${power}" style="background: ${color}" data-date="${key}"></div>`;
+          }
+          cursor.setUTCDate(cursor.getUTCDate() + 1);
+        }
+      }
+
+      const container = document.getElementById('heatmap');
+      container.innerHTML = html;
+      setupTooltip(container, '[data-date]', el => dayTooltip(days.get(el.dataset.date)));
+    }
+
+    const tooltip = document.getElementById('tooltip');
+
+    function positionTooltip(e) {
+      const rect = tooltip.getBoundingClientRect();
+      tooltip.style.left = Math.min(e.clientX + 12, window.innerWidth - rect.width - 12) + 'px';
+      tooltip.style.top = Math.min(e.clientY + 12, window.innerHeight - rect.height - 12) + 'px';
+    }
+
+    function setupTooltip(container, selector, textFor) {
+      container.addEventListener('mouseover', e => {
+        const el = e.target.closest(selector);
+        if (!el) return;
+        tooltip.textContent = textFor(el);
+        tooltip.classList.add('visible');
+        positionTooltip(e);
+      });
+      container.addEventListener('mousemove', positionTooltip);
+      container.addEventListener('mouseout', e => {
+        if (e.target.closest(selector)) tooltip.classList.remove('visible');
+      });
     }
 
     renderGrid();
+    renderHeatmap();
   </script>
 </body>
 </html>
