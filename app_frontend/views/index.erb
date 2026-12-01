@@ -417,8 +417,8 @@
         </div>
         <div class="legend">
           <div class="legend-item"><div class="legend-color" style="background: #1c7c2f"></div><span>No internet outage</span></div>
-          <div class="legend-item"><div class="legend-color" style="background: #FFE711"></div><span>&lt;5min</span></div>
-          <div class="legend-item"><div class="legend-color" style="background: #FF9800"></div><span>&lt;30min</span></div>
+          <div class="legend-item"><div class="legend-color" style="background: #7cb342"></div><span>&le;5min</span></div>
+          <div class="legend-item"><div class="legend-color" style="background: #FF9800"></div><span>&le;30min</span></div>
           <div class="legend-item"><div class="legend-color" style="background: #e70202"></div><span>30min+</span></div>
           <div class="legend-item"><div class="legend-color day-square power" style="background: #1c7c2f"></div><span>Power outage</span></div>
         </div>
@@ -569,8 +569,8 @@
     function dayColor(internetSeconds) {
       const minutes = internetSeconds / 60;
       if (minutes === 0) return '#1c7c2f';
-      if (minutes < 5) return '#FFE711';
-      if (minutes < 30) return '#FF9800';
+      if (minutes <= 5) return '#7cb342';
+      if (minutes <= 30) return '#FF9800';
       return '#e70202';
     }
 
