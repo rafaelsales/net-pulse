@@ -1,0 +1,15 @@
+#!/bin/bash
+# Copies the rendered dashboard to a remote static host (pages.rafayard.com/starlink).
+set -euo pipefail
+
+: "${PUBLISH_HOST:?set PUBLISH_HOST, e.g. ubuntu@apps-vps}"
+: "${PUBLISH_DIR:?set PUBLISH_DIR, e.g. code/stuff/files/starlink}"
+PORT="${FRONTEND_PORT:-4001}"
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+curl -fsS --max-time 60 "http://127.0.0.1:${PORT}/" -o "$tmp"
+ssh -C -o BatchMode=yes -o ConnectTimeout=15 "$PUBLISH_HOST" \
+  "mkdir -p '$PUBLISH_DIR' && cat > '$PUBLISH_DIR/.index.html.tmp' && mv '$PUBLISH_DIR/.index.html.tmp' '$PUBLISH_DIR/index.html'" \
+  < "$tmp"
