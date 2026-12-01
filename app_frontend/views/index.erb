@@ -204,18 +204,12 @@
       height: 12px;
       border-radius: 2px;
       cursor: pointer;
-      transition: transform 0.1s ease, box-shadow 0.1s ease;
-      position: relative;
     }
 
+    /* Outline, not transform: an animated transform among ~11k squares freezes iOS WebKit. */
     .ping-square:hover:not(.empty) {
-      transform: scale(1.8);
-      z-index: 10;
-      box-shadow: 0 0 8px rgba(255, 255, 255, 0.3);
-    }
-
-    .ping-square:hover {
-      z-index: 10;
+      outline: 2px solid var(--text-primary);
+      outline-offset: 0;
     }
 
     .ping-square.empty {
