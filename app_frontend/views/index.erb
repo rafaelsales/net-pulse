@@ -634,10 +634,18 @@
 
     const tooltip = document.getElementById('tooltip');
 
-    function positionTooltip(e) {
-      const rect = tooltip.getBoundingClientRect();
-      tooltip.style.left = Math.max(12, Math.min(e.clientX + 12, window.innerWidth - rect.width - 12)) + 'px';
-      tooltip.style.top = Math.max(12, Math.min(e.clientY + 12, window.innerHeight - rect.height - 12)) + 'px';
+    // Anchored above or below the square, centered on it, so a finger never covers it.
+    function positionTooltip(el) {
+      const MARGIN = 12, GAP = 8;
+      const anchor = el.getBoundingClientRect();
+      const box = tooltip.getBoundingClientRect();
+      const centered = anchor.left + anchor.width / 2 - box.width / 2;
+      const left = Math.max(MARGIN, Math.min(centered, window.innerWidth - box.width - MARGIN));
+      const below = anchor.bottom + GAP;
+      const fitsBelow = below + box.height <= window.innerHeight - MARGIN;
+      const top = fitsBelow ? below : Math.max(MARGIN, anchor.top - GAP - box.height);
+      tooltip.style.left = left + 'px';
+      tooltip.style.top = top + 'px';
     }
 
     function setupTooltip(container, selector, textFor) {
@@ -646,12 +654,12 @@
         if (!el) return;
         tooltip.textContent = textFor(el);
         tooltip.classList.add('visible');
-        positionTooltip(e);
+        positionTooltip(el);
       });
-      container.addEventListener('mousemove', positionTooltip);
       container.addEventListener('mouseout', e => {
         if (e.target.closest(selector)) tooltip.classList.remove('visible');
       });
+      window.addEventListener('scroll', () => tooltip.classList.remove('visible'), { passive: true });
     }
 
     renderGrid();
