@@ -212,6 +212,50 @@
       outline-offset: 0;
     }
 
+    .ping-grid.coarse .ping-square {
+      width: 18px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 24px;
+      margin-bottom: 16px;
+      font-size: 10px;
+    }
+
+    .segmented {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .control-label {
+      color: var(--text-muted);
+      margin-right: 2px;
+    }
+
+    .segmented button {
+      font: inherit;
+      color: var(--text-secondary);
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+
+    .segmented button.active {
+      color: var(--bg-primary);
+      background: var(--text-primary);
+      border-color: var(--text-primary);
+    }
+
+    @media (max-width: 600px) {
+      .container { padding: 0 8px; }
+      .grid-container { padding: 12px; }
+    }
+
     .ping-square.empty {
       background: transparent;
       cursor: pointer;
@@ -378,6 +422,20 @@
   <main>
     <div class="container">
       <div class="grid-container">
+        <div class="controls">
+          <div class="segmented" data-control="period">
+            <span class="control-label">Period</span>
+            <button data-value="24">24h</button>
+            <button data-value="48">48h</button>
+            <button data-value="72">72h</button>
+            <button data-value="168">7 days</button>
+          </div>
+          <div class="segmented" data-control="precision">
+            <span class="control-label">Precision</span>
+            <button data-value="1">1 min</button>
+            <button data-value="5">5 min</button>
+          </div>
+        </div>
         <div class="days-grid" id="days-grid"></div>
         <div class="legend">
           <div class="legend-item">
@@ -494,39 +552,118 @@
       for (let m = Math.floor(dt[0] / 60); m < Math.ceil(dt[1] / 60); m++) downtimeByMinute.set(m, dt);
     });
 
-    function minuteColor(minute) {
+    function minuteStatus(minute) {
       const ping = pingByMinute.get(minute);
       const dt = downtimeByMinute.get(minute);
-      if (ping && ping[1] >= 0) return latencyColor(ping[1]);
-      if (dt) return downtimeColor(dt);
-      if (ping) return ping[1] === -2 ? COLORS.power : COLORS.internet;
-      return null;
+      if (ping && ping[1] >= 0) return { color: latencyColor(ping[1]), latency: ping[1] };
+      if (dt && dt[3]) return { color: COLORS.maintenance, rank: 1 };
+      const kind = dt ? dt[2] : (ping ? (ping[1] === -2 ? 'power' : 'internet') : null);
+      if (!kind) return null;
+      return { color: COLORS[kind], rank: kind === 'internet' ? 3 : 2 };
+    }
+
+    // Any outage in the bucket wins (internet > power > maintenance); otherwise average latency.
+    function bucketColor(start, size) {
+      let worst = null;
+      const latencies = [];
+      for (let m = start; m < start + size; m++) {
+        const status = minuteStatus(m);
+        if (!status) continue;
+        if (status.latency != null) latencies.push(status.latency);
+        else if (!worst || status.rank > worst.rank) worst = status;
+      }
+      if (worst) return worst.color;
+      if (!latencies.length) return null;
+      return latencyColor(latencies.reduce((a, b) => a + b, 0) / latencies.length);
+    }
+
+    function minuteLine(minute) {
+      const ping = pingByMinute.get(minute);
+      const dt = downtimeByMinute.get(minute);
+      if (ping && ping[1] >= 0) return `${ping[1]}ms`;
+      if (dt) return dt[3] ? 'Maintenance' : (dt[2] === 'power' ? 'Power outage' : 'Internet outage');
+      if (ping) return ping[1] === -2 ? 'Starlink unreachable' : 'No connection';
+      return 'No data';
     }
 
     function minuteTooltip(minute) {
       const epoch = minute * 60;
-      const d = local(epoch);
-      const header = `${dateKey(d)} • ${hhmm(epoch)}`;
+      const lines = [`${dateKey(local(epoch))} • ${hhmm(epoch)}`];
       const ping = pingByMinute.get(minute);
       const dt = downtimeByMinute.get(minute);
-      const lines = [header];
       if (ping && ping[1] >= 0) {
         const dns = typeof ping[2] === 'number' ? DATA.dns_ips[ping[2]] : ping[2];
         lines.push(`${ping[1]}ms • DNS: ${dns}`);
       } else if (dt) {
         lines.push(describeDowntime(dt));
-      } else if (ping) {
-        lines.push(ping[1] === -2 ? 'Starlink unreachable' : 'No connection');
       } else {
-        lines.push('No data');
+        lines.push(minuteLine(minute));
       }
       const weather = weatherAt(epoch);
       if (weather) lines.push(weather);
       return lines.join('\n');
     }
 
+    // Summary first, then minute by minute, then the full span of any outage touched.
+    function bucketTooltip(start, size) {
+      const end = start + size - 1;
+      const lines = [`${dateKey(local(start * 60))} • ${hhmm(start * 60)}–${hhmm(end * 60)}`];
+      const latencies = [];
+      const downtimes = new Set();
+      const perMinute = [];
+      for (let m = start; m <= end; m++) {
+        const ping = pingByMinute.get(m);
+        if (ping && ping[1] >= 0) latencies.push(ping[1]);
+        const dt = downtimeByMinute.get(m);
+        if (dt) downtimes.add(dt);
+        if (m * 60 <= Date.now() / 1000) perMinute.push(`${hhmm(m * 60)}  ${minuteLine(m)}`);
+      }
+      if (latencies.length) {
+        const avg = Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
+        lines.push(`avg ${avg}ms • max ${Math.max(...latencies)}ms`);
+      }
+      lines.push(...perMinute);
+      downtimes.forEach(dt => lines.push(describeDowntime(dt)));
+      const weather = weatherAt(start * 60);
+      if (weather) lines.push(weather);
+      return lines.join('\n');
+    }
+
+    const PERIODS = ['24', '48', '72', '168'];
+    const PRECISIONS = ['1', '5'];
+    const isMobile = window.matchMedia('(max-width: 700px)').matches;
+    const state = {
+      period: PERIODS.includes(localStorage.getItem('np.period')) ? localStorage.getItem('np.period') : '24',
+      precision: PRECISIONS.includes(localStorage.getItem('np.precision'))
+        ? localStorage.getItem('np.precision')
+        : (isMobile ? '5' : '1')
+    };
+
+    // Whole days: "last 24h" starts at midnight of the day 24h ago.
+    function periodStartMinute(hours) {
+      const key = dateKey(local(Date.now() / 1000 - hours * 3600));
+      const [y, m, d] = key.split('-').map(Number);
+      return Math.floor((Date.UTC(y, m - 1, d) / 1000 - OFFSET) / 60);
+    }
+
+    function setupControls() {
+      document.querySelectorAll('.segmented').forEach(group => {
+        const name = group.dataset.control;
+        group.querySelectorAll('button').forEach(button => {
+          button.classList.toggle('active', button.dataset.value === state[name]);
+          button.addEventListener('click', () => {
+            state[name] = button.dataset.value;
+            localStorage.setItem(`np.${name}`, state[name]);
+            group.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === button));
+            renderGrid();
+          });
+        });
+      });
+    }
+
     function renderGrid() {
       const container = document.getElementById('days-grid');
+      tooltip.classList.remove('visible');
       if (DATA.pings.length === 0) {
         container.innerHTML = `
           <div class="empty-state">
@@ -537,11 +674,15 @@
         return;
       }
 
-      const firstMinute = Math.floor(DATA.pings[0][0] / 60);
+      const size = Number(state.precision);
+      const squareWidth = size === 1 ? 12 : 18;
+      const firstData = Math.floor(DATA.pings[0][0] / 60);
+      const firstMinute = Math.max(firstData, periodStartMinute(Number(state.period)));
       const lastMinute = Math.floor(Date.now() / 60000);
+
       let html = `<div class="minute-header"><div class="minute-header-spacer"></div><div class="minute-header-hour-spacer"></div><div class="minute-labels">`;
-      for (let m = 0; m < 60; m++) {
-        html += `<span class="minute-label" style="left: ${m * 14 + 6}px">${m}</span>`;
+      for (let i = 0; i < 60 / size; i++) {
+        html += `<span class="minute-label" style="left: ${i * (squareWidth + 2) + squareWidth / 2}px">${i * size}</span>`;
       }
       html += `</div></div>`;
 
@@ -553,18 +694,18 @@
         html += `<div class="hour-row">`;
         html += `<div class="day-label${isFirstOfDay ? '' : ' empty'}">${formatDayLabel(day)}</div>`;
         html += `<div class="hour-label">${pad(local(hour * 3600).getUTCHours())}:00</div>`;
-        html += `<div class="ping-grid">`;
-        for (let m = 0; m < 60; m++) {
-          const minute = hour * 60 + m;
-          const color = minute >= firstMinute && minute <= lastMinute ? minuteColor(minute) : null;
+        html += `<div class="ping-grid${size > 1 ? ' coarse' : ''}">`;
+        for (let i = 0; i < 60 / size; i++) {
+          const start = hour * 60 + i * size;
+          const inRange = start + size > firstMinute && start <= lastMinute;
+          const color = inRange ? (size === 1 ? minuteStatus(start)?.color : bucketColor(start, size)) : null;
           html += color
-            ? `<div class="ping-square" style="background-color: ${color}" data-minute="${minute}"></div>`
+            ? `<div class="ping-square" style="background-color: ${color}" data-start="${start}"></div>`
             : `<div class="ping-square empty"></div>`;
         }
         html += `</div></div>`;
       }
       container.innerHTML = html;
-      setupTooltip(container, '[data-minute]', el => minuteTooltip(Number(el.dataset.minute)));
     }
 
     function dayColor(internetSeconds) {
@@ -662,6 +803,12 @@
       window.addEventListener('scroll', () => tooltip.classList.remove('visible'), { passive: true });
     }
 
+    setupControls();
+    setupTooltip(document.getElementById('days-grid'), '[data-start]', el => {
+      const start = Number(el.dataset.start);
+      const size = Number(state.precision);
+      return size === 1 ? minuteTooltip(start) : bucketTooltip(start, size);
+    });
     renderGrid();
     renderHeatmap();
   </script>
