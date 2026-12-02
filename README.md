@@ -18,6 +18,9 @@ Raw per-minute pings are kept for 7 days. Older days are compacted by the
 probe into `downtimes` (each outage, with weather) and `daily_stats` (latency
 min/avg/p90/max per day). Run `ruby db/setup.rb` after pulling schema changes.
 
+The DB is snapshotted daily on the Pi and pulled to home-lab (`sqlite_backup`
+roles in computer-setup; restore steps in its `hosts/pi3/README.md`).
+
 ## Recommended Setup
 
 I use this app on Raspberry Pi 3 - even though it has Wi-Fi, I prefer to
