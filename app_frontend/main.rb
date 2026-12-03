@@ -127,6 +127,27 @@ helpers do
   end
 end
 
+get '/api/recent' do
+  now = Time.now.utc
+  from = now - 86_400 - 300
+  pings = db.execute(<<-SQL, [Downtime.format_utc(from)])
+    SELECT datetime, success, dns_latency, starlink_reachable FROM pings WHERE datetime >= ? ORDER BY datetime
+  SQL
+  stored = fetch_downtimes.select { |d| d['ended_at'] > from }
+  downtimes = stored + Downtime.reject_known(Downtime.detect(pings), stored)
+  latest = pings.last
+
+  content_type :json
+  cache_control :no_store
+  {
+    now: now.to_i, step: 300,
+    last_ping: latest && Downtime.parse_utc(latest['datetime']).to_i,
+    up: latest && latest['success'] == 1,
+    latency_ms: latest && latest['success'] == 1 ? latest['dns_latency'].to_i : nil,
+    buckets: Downtime.buckets(pings, downtimes, now:)
+  }.to_json
+end
+
 get '/' do
   pings = fetch_pings
   stored = fetch_downtimes

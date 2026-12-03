@@ -101,6 +101,42 @@ module Downtime
     }
   end
 
+  OUTAGE_RANK = { 'maintenance' => 1, 'power' => 2, 'internet' => 3 }.freeze
+
+  # 5-min (step) buckets ending at now: [start, status, avg_ms, max_ms]. Any outage wins over latency.
+  def buckets(rows, downtimes, now:, count: 288, step: 300)
+    ping_at = rows.to_h { |r| [parse_utc(r['datetime']).to_i / 60, r] }
+    downtime_at = {}
+    downtimes.each do |d|
+      (d['started_at'].to_i / 60...(d['ended_at'].to_i + 59) / 60).each { |m| downtime_at[m] = d }
+    end
+
+    last = now.to_i / step * step
+    (0...count).map do |i|
+      start = last - ((count - 1 - i) * step)
+      latencies = []
+      worst = nil
+      (start / 60...(start + step) / 60).each do |m|
+        status = minute_status(ping_at[m], downtime_at[m])
+        next unless status
+
+        if status.is_a?(Integer) then latencies << status
+        elsif !worst || OUTAGE_RANK[status] > OUTAGE_RANK[worst] then worst = status
+        end
+      end
+      status = worst || (latencies.any? ? 'ok' : nil)
+      [start, status, latencies.any? ? (latencies.sum.to_f / latencies.size).round : nil, latencies.max]
+    end
+  end
+
+  def minute_status(ping, downtime)
+    return ping['dns_latency'].to_i if ping && ping['success'] == 1
+    return 'maintenance' if downtime && downtime['maintenance'] == 1
+    return downtime['kind'] if downtime
+
+    ping && failure_kind(ping)
+  end
+
   # Drops detected downtimes that start inside an already-known downtime.
   def reject_known(detected, known)
     detected.reject do |d|

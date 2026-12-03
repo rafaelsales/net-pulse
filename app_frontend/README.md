@@ -35,3 +35,7 @@ Most recent pings appear first (top-left).
 - When hovering over a ping square, show detailed ping information (datetime, dns latency, dns ip)
 - When hovering over a ping square, show weather conditions at that moment alongside latency
 - Format: "42ms • 31°C • 66% clouds • 16 km/h wind"
+
+### JSON API
+- `GET /api/recent`: the last 24h in 5-min buckets, `[start, status, avg_ms, max_ms]`, where status is
+  `ok`, `internet`, `power`, `maintenance` or null (no data). htop.rafayard.com (fleet-dash) draws it.
