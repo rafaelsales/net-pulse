@@ -19,7 +19,7 @@ probe into `downtimes` (each outage, with weather) and `daily_stats` (latency
 min/avg/p90/max per day). Run `ruby db/setup.rb` after pulling schema changes.
 
 The DB is snapshotted daily on the Pi and pulled to home-lab (`sqlite_backup`
-roles in computer-setup; restore steps in its `hosts/pi3/README.md`).
+roles in computer-setup; restore steps in its `hosts/sentinel/README.md`).
 
 ## Recommended Setup
 
