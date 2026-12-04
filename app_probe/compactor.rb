@@ -57,7 +57,7 @@ class Compactor
 
   def fetch_rows(from, to)
     @db.execute(<<-SQL, [Downtime.format_utc(from), Downtime.format_utc(to)])
-      SELECT datetime, success, dns_latency, starlink_reachable, json(router_state) AS router_state,
+      SELECT datetime, success, dns_latency, starlink_reachable, boot_id, json(router_state) AS router_state,
              #{Downtime::WEATHER_COLUMNS.join(', ')}
       FROM pings WHERE datetime >= ? AND datetime < ? ORDER BY datetime
     SQL

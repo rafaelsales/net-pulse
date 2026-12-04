@@ -43,6 +43,12 @@ module Downtime
     (ended_at - started_at) <= MAINTENANCE_MAX_S.fetch(kind)
   end
 
+  # A gap is a power cut only if the Pi rebooted; otherwise the probe was just late.
+  # Rows from before boot_id was recorded can't tell, so they still count.
+  def rebooted?(before, after)
+    before['boot_id'].nil? || after['boot_id'].nil? || before['boot_id'] != after['boot_id']
+  end
+
   def failure_kind(row)
     row['starlink_reachable'] == 0 ? 'power' : 'internet'
   end
@@ -65,7 +71,7 @@ module Downtime
 
       if prev
         prev_t = parse_utc(prev['datetime'])
-        if t - prev_t > POWER_GAP_S
+        if t - prev_t > POWER_GAP_S && rebooted?(prev, row)
           close.call(prev_t + PING_INTERVAL_S)
           downtimes << finalize({ kind: 'power', started_at: prev_t + PING_INTERVAL_S, rows: [], before: prev, after: row }, t)
         end

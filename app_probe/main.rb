@@ -21,18 +21,17 @@ class PingTracker
   end
 
   def run_forever
+    weather = Weather.new.tap(&:start)
     loop do
+      tick = Time.at(Time.now.to_i / 60 * 60)
       compact
       ping = Internet.new.check
-      weather = Weather.new.fetch
-      record_ping(ping, weather)
-      puts({ ping:, weather: }.to_json)
+      current = weather.current
+      record_ping(tick, ping, current)
+      puts({ ping:, weather: current }.to_json)
 
-      # Calculate sleep to ensure next check happens at second 00 of next minute
-      now = Time.now
-      seconds_into_minute = now.sec + (now.usec / 1_000_000.0)
-      sleep_duration = 60 - seconds_into_minute
-      sleep sleep_duration
+      # Sleep until second 00 of the minute after this tick, so a slow tick doesn't skip one.
+      sleep [tick + 60 - Time.now, 0].max
     end
   end
 
@@ -49,22 +48,29 @@ class PingTracker
     warn "Compaction failed: #{e.class}: #{e.message}"
   end
 
-  def record_ping(ping, weather)
+  BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
+
+  def boot_id
+    @boot_id ||= File.exist?(BOOT_ID_PATH) ? File.read(BOOT_ID_PATH).strip : nil
+  end
+
+  def record_ping(tick, ping, weather)
     @db.execute(
       <<-SQL,
         INSERT INTO pings
-          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable,
+          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable, boot_id,
            weather_temperature_celsius, weather_humidity_percentage,
            weather_precipitation_mm, weather_wind_speed_kmh, weather_cloud_cover_percentage)
-          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?, ?)
       SQL
       [
-        Time.now.utc.strftime('%Y-%m-%d %H:%M:%S'),
+        tick.utc.strftime('%Y-%m-%d %H:%M:%S'),
         ping.fetch(:success) ? 1 : 0,
         ping.fetch(:dns_ip),
         ping.fetch(:dns_latency),
         ping.fetch(:router_state),
         ping.fetch(:starlink_reachable),
+        boot_id,
         weather.fetch(:temperature_celsius),
         weather.fetch(:humidity_percentage),
         weather.fetch(:precipitation_mm),
@@ -159,6 +165,30 @@ class Weather
             "&timezone=#{TIMEZONE}&forecast_days=1"
   TIMEOUT = 2
   MAX_RETRIES = 2
+  REFRESH_S = 60
+  STALE_S = 600
+  EMPTY = {
+    temperature_celsius: nil, humidity_percentage: nil, precipitation_mm: nil,
+    wind_speed_kmh: nil, cloud_cover_percentage: nil
+  }.freeze
+
+  # Refreshes in its own thread so a hung request never delays a ping.
+  def start
+    @mutex = Mutex.new
+    @latest = nil
+    Thread.new do
+      loop do
+        data = fetch
+        @mutex.synchronize { @latest = [Time.now, data] } if data[:temperature_celsius]
+        sleep REFRESH_S
+      end
+    end
+  end
+
+  def current
+    at, data = @mutex.synchronize { @latest }
+    at && Time.now - at <= STALE_S ? data : EMPTY
+  end
 
   def fetch
     data =
