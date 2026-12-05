@@ -24,13 +24,15 @@ db.execute <<-SQL
     weather_wind_speed_kmh REAL,
     weather_cloud_cover_percentage INTEGER,
     starlink_reachable INTEGER,
-    boot_id TEXT
+    boot_id TEXT,
+    router_bootcount INTEGER
   );
 SQL
 
 columns = db.execute('PRAGMA table_info(pings)').map { |c| c[1] }
 db.execute('ALTER TABLE pings ADD COLUMN starlink_reachable INTEGER') unless columns.include?('starlink_reachable')
 db.execute('ALTER TABLE pings ADD COLUMN boot_id TEXT') unless columns.include?('boot_id')
+db.execute('ALTER TABLE pings ADD COLUMN router_bootcount INTEGER') unless columns.include?('router_bootcount')
 
 db.execute 'CREATE INDEX IF NOT EXISTS idx_pings_datetime ON pings(datetime)'
 db.execute 'DROP INDEX IF EXISTS idx_pings_success'

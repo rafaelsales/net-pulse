@@ -7,7 +7,10 @@ A daemon service that notifies on Twitter when your ISP is down.
 We ping a few reliable public DNS (Cloudflare, Google and NIC.br) every
 minute - if all of them are unreachable, the connection is down. We then ping
 the Starlink dish (192.168.100.1): if it answers it's an internet outage,
-otherwise it's a power outage. Gaps in the data count as power outages only
+otherwise it's a power outage. Internet outages of up to 30 min within 10 min of a power outage (chained), or
+during which the Starlink router rebooted (its bootcount, polled every minute),
+also count as power: Starlink is on another phase and reboots while the Pi
+stays up. Gaps in the data count as power outages only
 when the Pi rebooted in between (each ping stores the kernel's `boot_id`); a
 gap without a reboot is the probe running late, not an outage. Maintenance (not counted as outages): internet
 outages of up to 10min starting 00:00-06:00, and power outages under 10min

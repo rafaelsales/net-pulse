@@ -27,7 +27,7 @@ helpers do
 
   def fetch_pings
     db.execute(<<-SQL)
-      SELECT datetime, success, dns_ip, dns_latency, starlink_reachable, boot_id,
+      SELECT datetime, success, dns_ip, dns_latency, starlink_reachable, boot_id, router_bootcount,
              #{Downtime::WEATHER_COLUMNS.join(', ')}
       FROM pings
       ORDER BY datetime
@@ -131,10 +131,10 @@ get '/api/recent' do
   now = Time.now.utc
   from = now - 86_400 - 300
   pings = db.execute(<<-SQL, [Downtime.format_utc(from)])
-    SELECT datetime, success, dns_latency, starlink_reachable, boot_id FROM pings WHERE datetime >= ? ORDER BY datetime
+    SELECT datetime, success, dns_latency, starlink_reachable, boot_id, router_bootcount FROM pings WHERE datetime >= ? ORDER BY datetime
   SQL
   stored = fetch_downtimes.select { |d| d['ended_at'] > from }
-  downtimes = stored + Downtime.reject_known(Downtime.detect(pings), stored)
+  downtimes = Downtime.attribute_to_power(stored + Downtime.reject_known(Downtime.detect(pings), stored))
   latest = pings.last
 
   content_type :json
@@ -152,7 +152,7 @@ get '/' do
   pings = fetch_pings
   stored = fetch_downtimes
   recent = Downtime.reject_known(Downtime.detect(pings), stored)
-  all_downtimes = (stored + recent).sort_by { |d| d['started_at'] }
+  all_downtimes = Downtime.attribute_to_power(stored + recent)
   raw_from = pings.first && Downtime.parse_utc(pings.first['datetime'])
 
   @data = {

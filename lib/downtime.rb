@@ -9,6 +9,9 @@ module Downtime
   MAINTENANCE_HOURS = { 'internet' => (0...6), 'power' => (2...4) }.freeze
   MAINTENANCE_MAX_S = { 'internet' => 600, 'power' => 599 }.freeze
   STARLINK_IP = '192.168.100.1'
+  # Starlink rebooting on an unstable phase looks like internet; boots take up to 30 min.
+  STARLINK_BOOT_MAX_S = 1800
+  POWER_CHAIN_GAP_S = 600
   WEATHER_COLUMNS = %w[
     weather_temperature_celsius weather_humidity_percentage weather_precipitation_mm
     weather_wind_speed_kmh weather_cloud_cover_percentage
@@ -94,7 +97,18 @@ module Downtime
     downtimes
   end
 
+  def starlink_rebooted?(span)
+    before = span[:before]&.[]('router_bootcount')
+    after = span[:after]&.[]('router_bootcount')
+    !before.nil? && !after.nil? && before != after
+  end
+
   def finalize(span, ended_at)
+    if span[:kind] == 'internet' && starlink_rebooted?(span) &&
+       ended_at - span[:started_at] <= STARLINK_BOOT_MAX_S &&
+       !maintenance?('internet', span[:started_at], ended_at)
+      span = span.merge(kind: 'power')
+    end
     weather_row = [span[:before], span[:after]].compact.find { |r| r['weather_temperature_celsius'] } || {}
     {
       'kind' => span[:kind],
@@ -141,6 +155,28 @@ module Downtime
     return downtime['kind'] if downtime
 
     ping && failure_kind(ping)
+  end
+
+  # Returns downtimes sorted, with internet outages chained to a power outage turned into power.
+  def attribute_to_power(downtimes)
+    sorted = downtimes.sort_by { |d| d['started_at'] }
+    linked = sorted.select { |d| d['kind'] == 'power' }
+    candidates = sorted.select do |d|
+      d['kind'] == 'internet' && d['maintenance'] == 0 && d['ended_at'] - d['started_at'] <= STARLINK_BOOT_MAX_S
+    end
+    loop do
+      added = candidates.select { |c| linked.any? { |p| gap_s(c, p) <= POWER_CHAIN_GAP_S } }
+      break if added.empty?
+
+      linked.concat(added)
+      candidates -= added
+    end
+    power = linked.to_h { |d| [d.object_id, true] }
+    sorted.map { |d| d['kind'] == 'internet' && power[d.object_id] ? d.merge('kind' => 'power') : d }
+  end
+
+  def gap_s(a, b)
+    [a['started_at'] - b['ended_at'], b['started_at'] - a['ended_at'], 0].max
   end
 
   # Drops detected downtimes that start inside an already-known downtime.

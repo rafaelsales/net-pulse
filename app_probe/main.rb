@@ -22,12 +22,13 @@ class PingTracker
 
   def run_forever
     weather = Weather.new.tap(&:start)
+    router = StarlinkRouter.new.tap(&:start)
     loop do
       tick = Time.at(Time.now.to_i / 60 * 60)
       compact
       ping = Internet.new.check
       current = weather.current
-      record_ping(tick, ping, current)
+      record_ping(tick, ping, current, router.bootcount)
       puts({ ping:, weather: current }.to_json)
 
       # Sleep until second 00 of the minute after this tick, so a slow tick doesn't skip one.
@@ -54,14 +55,14 @@ class PingTracker
     @boot_id ||= File.exist?(BOOT_ID_PATH) ? File.read(BOOT_ID_PATH).strip : nil
   end
 
-  def record_ping(tick, ping, weather)
+  def record_ping(tick, ping, weather, router_bootcount)
     @db.execute(
       <<-SQL,
         INSERT INTO pings
-          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable, boot_id,
+          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable, boot_id, router_bootcount,
            weather_temperature_celsius, weather_humidity_percentage,
            weather_precipitation_mm, weather_wind_speed_kmh, weather_cloud_cover_percentage)
-          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?, ?, ?)
       SQL
       [
         tick.utc.strftime('%Y-%m-%d %H:%M:%S'),
@@ -71,6 +72,7 @@ class PingTracker
         ping.fetch(:router_state),
         ping.fetch(:starlink_reachable),
         boot_id,
+        router_bootcount,
         weather.fetch(:temperature_celsius),
         weather.fetch(:humidity_percentage),
         weather.fetch(:precipitation_mm),
@@ -155,6 +157,39 @@ class Internet
     end
 
     { ip:, success:, latency: }
+  end
+end
+
+# The Starlink router powers the dish, so its bootcount going up means Starlink lost power.
+class StarlinkRouter
+  ADDRESS = ENV.fetch('STARLINK_ROUTER', '192.168.1.1:9000')
+  REFRESH_S = 60
+  STALE_S = 150
+
+  def start
+    @mutex = Mutex.new
+    @latest = nil
+    Thread.new do
+      loop do
+        count = fetch_bootcount
+        @mutex.synchronize { @latest = [Time.now, count] } if count
+        sleep REFRESH_S
+      end
+    end
+  end
+
+  def bootcount
+    at, count = @mutex.synchronize { @latest }
+    at && Time.now - at <= STALE_S ? count : nil
+  end
+
+  private
+
+  def fetch_bootcount
+    output = `grpcurl -plaintext -max-time 5 -d '{"get_status":{}}' #{ADDRESS} SpaceX.API.Device.Device/Handle 2>/dev/null`
+    JSON.parse(output).dig('wifiGetStatus', 'deviceInfo', 'bootcount')
+  rescue JSON::ParserError
+    nil
   end
 end
 
