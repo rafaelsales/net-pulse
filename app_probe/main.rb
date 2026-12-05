@@ -26,10 +26,12 @@ class PingTracker
     loop do
       tick = Time.at(Time.now.to_i / 60 * 60)
       compact
-      ping = Internet.new.check
-      current = weather.current
-      record_ping(tick, ping, current, *router.boot)
-      puts({ ping:, weather: current }.to_json)
+      unless recorded?(tick)
+        ping = Internet.new.check
+        current = weather.current
+        record_ping(tick, ping, current, *router.boot)
+        puts({ ping:, weather: current }.to_json)
+      end
 
       # Sleep until second 00 of the minute after this tick, so a slow tick doesn't skip one.
       sleep [tick + 60 - Time.now, 0].max
@@ -47,6 +49,11 @@ class PingTracker
     @last_cutoff = cutoff
   rescue => e
     warn "Compaction failed: #{e.class}: #{e.message}"
+  end
+
+  # A restart mid-minute would otherwise record that minute twice.
+  def recorded?(tick)
+    !@db.get_first_value('SELECT 1 FROM pings WHERE datetime = ?', [tick.utc.strftime('%Y-%m-%d %H:%M:%S')]).nil?
   end
 
   BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
