@@ -27,7 +27,7 @@ helpers do
 
   def fetch_pings
     db.execute(<<-SQL)
-      SELECT datetime, success, dns_ip, dns_latency, starlink_reachable, boot_id, router_bootcount,
+      SELECT datetime, success, dns_ip, dns_latency, starlink_reachable, boot_id, router_bootcount, router_boot_reason,
              #{Downtime::WEATHER_COLUMNS.join(', ')}
       FROM pings
       ORDER BY datetime
@@ -131,7 +131,7 @@ get '/api/recent' do
   now = Time.now.utc
   from = now - 86_400 - 300
   pings = db.execute(<<-SQL, [Downtime.format_utc(from)])
-    SELECT datetime, success, dns_latency, starlink_reachable, boot_id, router_bootcount FROM pings WHERE datetime >= ? ORDER BY datetime
+    SELECT datetime, success, dns_latency, starlink_reachable, boot_id, router_bootcount, router_boot_reason FROM pings WHERE datetime >= ? ORDER BY datetime
   SQL
   stored = fetch_downtimes.select { |d| d['ended_at'] > from }
   downtimes = Downtime.attribute_to_power(stored + Downtime.reject_known(Downtime.detect(pings), stored))

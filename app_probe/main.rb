@@ -28,7 +28,7 @@ class PingTracker
       compact
       ping = Internet.new.check
       current = weather.current
-      record_ping(tick, ping, current, router.bootcount)
+      record_ping(tick, ping, current, *router.boot)
       puts({ ping:, weather: current }.to_json)
 
       # Sleep until second 00 of the minute after this tick, so a slow tick doesn't skip one.
@@ -55,14 +55,14 @@ class PingTracker
     @boot_id ||= File.exist?(BOOT_ID_PATH) ? File.read(BOOT_ID_PATH).strip : nil
   end
 
-  def record_ping(tick, ping, weather, router_bootcount)
+  def record_ping(tick, ping, weather, router_bootcount, router_boot_reason)
     @db.execute(
       <<-SQL,
         INSERT INTO pings
-          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable, boot_id, router_bootcount,
+          (datetime, success, dns_ip, dns_latency, router_state, starlink_reachable, boot_id, router_bootcount, router_boot_reason,
            weather_temperature_celsius, weather_humidity_percentage,
            weather_precipitation_mm, weather_wind_speed_kmh, weather_cloud_cover_percentage)
-          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, JSONB(?), ?, ?, ?, ?, ?, ?, ?, ?, ?)
       SQL
       [
         tick.utc.strftime('%Y-%m-%d %H:%M:%S'),
@@ -73,6 +73,7 @@ class PingTracker
         ping.fetch(:starlink_reachable),
         boot_id,
         router_bootcount,
+        router_boot_reason,
         weather.fetch(:temperature_celsius),
         weather.fetch(:humidity_percentage),
         weather.fetch(:precipitation_mm),
@@ -171,23 +172,25 @@ class StarlinkRouter
     @latest = nil
     Thread.new do
       loop do
-        count = fetch_bootcount
-        @mutex.synchronize { @latest = [Time.now, count] } if count
+        boot = fetch_boot
+        @mutex.synchronize { @latest = [Time.now, boot] } if boot
         sleep REFRESH_S
       end
     end
   end
 
-  def bootcount
-    at, count = @mutex.synchronize { @latest }
-    at && Time.now - at <= STALE_S ? count : nil
+  # [bootcount, last boot reason], or [nil, nil] when stale.
+  def boot
+    at, boot = @mutex.synchronize { @latest }
+    at && Time.now - at <= STALE_S ? boot : [nil, nil]
   end
 
   private
 
-  def fetch_bootcount
+  def fetch_boot
     output = `grpcurl -plaintext -max-time 5 -d '{"get_status":{}}' #{ADDRESS} SpaceX.API.Device.Device/Handle 2>/dev/null`
-    JSON.parse(output).dig('wifiGetStatus', 'deviceInfo', 'bootcount')
+    info = JSON.parse(output).dig('wifiGetStatus', 'deviceInfo')
+    info && info['bootcount'] ? [info['bootcount'], info.dig('boot', 'lastReason')] : nil
   rescue JSON::ParserError
     nil
   end

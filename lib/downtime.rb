@@ -100,7 +100,9 @@ module Downtime
   def starlink_rebooted?(span)
     before = span[:before]&.[]('router_bootcount')
     after = span[:after]&.[]('router_bootcount')
-    !before.nil? && !after.nil? && before != after
+    return false if before.nil? || after.nil? || before == after
+
+    span[:after]['router_boot_reason'] != 'SOFTWARE_UPDATE'
   end
 
   def finalize(span, ended_at)
