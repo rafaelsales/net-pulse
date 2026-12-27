@@ -76,7 +76,7 @@ module Downtime
         prev_t = parse_utc(prev['datetime'])
         if t - prev_t > POWER_GAP_S && rebooted?(prev, row)
           close.call(prev_t + PING_INTERVAL_S)
-          downtimes << finalize({ kind: 'power', started_at: prev_t + PING_INTERVAL_S, rows: [], before: prev, after: row }, t)
+          downtimes << finalize({ kind: 'power', cause: 'pi_rebooted', started_at: prev_t + PING_INTERVAL_S, rows: [], before: prev, after: row }, t)
         end
       end
 
@@ -109,11 +109,12 @@ module Downtime
     if span[:kind] == 'internet' && starlink_rebooted?(span) &&
        ended_at - span[:started_at] <= STARLINK_BOOT_MAX_S &&
        !maintenance?('internet', span[:started_at], ended_at)
-      span = span.merge(kind: 'power')
+      span = span.merge(kind: 'power', cause: 'starlink_rebooted')
     end
     weather_row = [span[:before], span[:after]].compact.find { |r| r['weather_temperature_celsius'] } || {}
     {
       'kind' => span[:kind],
+      'cause' => span[:cause] || (span[:kind] == 'power' ? 'dish_unreachable' : nil),
       'started_at' => span[:started_at],
       'ended_at' => ended_at,
       'duration_s' => (ended_at - span[:started_at]).to_i,
@@ -174,11 +175,19 @@ module Downtime
       candidates -= added
     end
     power = linked.to_h { |d| [d.object_id, true] }
-    sorted.map { |d| d['kind'] == 'internet' && power[d.object_id] ? d.merge('kind' => 'power') : d }
+    sorted.map { |d| d['kind'] == 'internet' && power[d.object_id] ? d.merge('kind' => 'power', 'cause' => 'chained') : d }
   end
 
   def gap_s(a, b)
     [a['started_at'] - b['ended_at'], b['started_at'] - a['ended_at'], 0].max
+  end
+
+  # Power outages (not maintenance) as [started_at, ended_at, cause], causes being pi_rebooted,
+  # dish_unreachable, starlink_rebooted or chained (internet outage next to a power one).
+  def power_outages(rows)
+    attribute_to_power(detect(rows))
+      .select { |d| d['kind'] == 'power' && d['maintenance'] == 0 }
+      .map { |d| { started_at: d['started_at'].to_i, ended_at: d['ended_at'].to_i, cause: d['cause'] } }
   end
 
   # Drops detected downtimes that start inside an already-known downtime.

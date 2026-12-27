@@ -127,6 +127,23 @@ helpers do
   end
 end
 
+# Polled by home-lab to announce power outages; only covers days whose raw pings are still kept.
+get '/api/power_outages' do
+  now = Time.now.utc
+  pings = db.execute(<<-SQL, [Downtime.format_utc(now - (3 * 86_400))])
+    SELECT datetime, success, starlink_reachable, boot_id, router_bootcount, router_boot_reason FROM pings WHERE datetime >= ? ORDER BY datetime
+  SQL
+
+  content_type :json
+  cache_control :no_store
+  {
+    now: now.to_i,
+    last_ping: pings.last && Downtime.parse_utc(pings.last['datetime']).to_i,
+    up: pings.last && pings.last['success'] == 1,
+    outages: Downtime.power_outages(pings)
+  }.to_json
+end
+
 get '/api/recent' do
   now = Time.now.utc
   from = now - 86_400 - 300
