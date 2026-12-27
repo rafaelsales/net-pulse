@@ -17,11 +17,12 @@ gap without a reboot is the probe running late, not an outage. Maintenance (not 
 outages of up to 10min starting 00:00-06:00, and power outages under 10min
 starting 02:00-04:00 (UTC_OFFSET, default -03:00).
 
-`/api/power_outages` lists the power outages of the last 3 days with what gave
-each away (`pi_rebooted`, `dish_unreachable`, `starlink_rebooted` or `chained`),
-plus every Pi reboot.
-home-lab polls it to announce them on WhatsApp (`power_outage_notify` role in
-computer-setup).
+`/api/power_outages` lists the power cuts of the last 3 days by what gave each
+away: `pi_rebooted` (the Pi's phase, or a manual reboot) or `starlink_rebooted`
+(Starlink's phase; a reboot for a software update never counts, whatever the
+hour). `dish_unreachable` and `chained` are fallbacks for when the router's
+bootcount is unknown. home-lab polls it to announce them on WhatsApp
+(`power_outage_notify` role in computer-setup).
 
 ### Data retention
 

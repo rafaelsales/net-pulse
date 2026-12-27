@@ -12,6 +12,8 @@ module Downtime
   # Starlink rebooting on an unstable phase looks like internet; boots take up to 30 min.
   STARLINK_BOOT_MAX_S = 1800
   POWER_CHAIN_GAP_S = 600
+  ROUTER_SETTLE_S = 180
+  ROUTER_GIVE_UP_S = 600
   WEATHER_COLUMNS = %w[
     weather_temperature_celsius weather_humidity_percentage weather_precipitation_mm
     weather_wind_speed_kmh weather_cloud_cover_percentage
@@ -182,19 +184,44 @@ module Downtime
     [a['started_at'] - b['ended_at'], b['started_at'] - a['ended_at'], 0].max
   end
 
-  # Epochs of the first ping after each Pi reboot, however short the gap.
+  # What cut power, by phase, as { outages: [{ started_at:, ended_at:, cause: }], pending: }.
+  # Unlike the dashboard it ignores the time of day: the router's own boot reason tells an
+  # update from a power cut. pending: down now, or the router hasn't reported its boot yet.
+  def power_outages(rows, now: Time.now.utc)
+    pending = !rows.empty? && rows.last['success'] == 0
+    outages = pi_reboots(rows)
+    attribute_to_power(detect(rows)).each do |d|
+      next if d['cause'] == 'pi_rebooted'
+
+      cause = case router_boot(rows, d, now)
+              when :pending then (pending = true) && nil
+              when :power then 'starlink_rebooted'
+              when :unknown then d['cause'] if d['kind'] == 'power' && d['maintenance'] == 0
+              end
+      outages << { started_at: d['started_at'].to_i, ended_at: d['ended_at'].to_i, cause: } if cause
+    end
+    { outages: outages.sort_by { |o| o[:started_at] }, pending: }
+  end
+
+  # Every Pi reboot, however short the gap in the pings.
   def pi_reboots(rows)
     rows.each_cons(2).filter_map do |a, b|
-      parse_utc(b['datetime']).to_i if a['boot_id'] && b['boot_id'] && a['boot_id'] != b['boot_id']
+      next unless a['boot_id'] && b['boot_id'] && a['boot_id'] != b['boot_id']
+
+      last, first = [a, b].map { |r| parse_utc(r['datetime']).to_i }
+      { started_at: [last + PING_INTERVAL_S, first - 1].min, ended_at: first, cause: 'pi_rebooted' }
     end
   end
 
-  # Power outages (not maintenance) as [started_at, ended_at, cause], causes being pi_rebooted,
-  # dish_unreachable, starlink_rebooted or chained (internet outage next to a power one).
-  def power_outages(rows)
-    attribute_to_power(detect(rows))
-      .select { |d| d['kind'] == 'power' && d['maintenance'] == 0 }
-      .map { |d| { started_at: d['started_at'].to_i, ended_at: d['ended_at'].to_i, cause: d['cause'] } }
+  # The probe may hold a bootcount up to 150 s old, so only trust one from ROUTER_SETTLE_S after the outage.
+  def router_boot(rows, downtime, now)
+    before = rows.reverse_each.find { |r| r['router_bootcount'] && parse_utc(r['datetime']) < downtime['started_at'] }
+    after = rows.find { |r| r['router_bootcount'] && parse_utc(r['datetime']) >= downtime['ended_at'] + ROUTER_SETTLE_S }
+    return now - downtime['ended_at'] < ROUTER_GIVE_UP_S ? :pending : :unknown unless after
+    return :unknown unless before
+    return :none if before['router_bootcount'] == after['router_bootcount']
+
+    after['router_boot_reason'] == 'SOFTWARE_UPDATE' ? :update : :power
   end
 
   # Drops detected downtimes that start inside an already-known downtime.
