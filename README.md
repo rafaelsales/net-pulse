@@ -18,7 +18,8 @@ outages of up to 10min starting 00:00-06:00, and power outages under 10min
 starting 02:00-04:00 (UTC_OFFSET, default -03:00).
 
 `/api/power_outages` lists the power outages of the last 3 days with what gave
-each away: `pi_rebooted`, `dish_unreachable`, `starlink_rebooted` or `chained`.
+each away (`pi_rebooted`, `dish_unreachable`, `starlink_rebooted` or `chained`),
+plus every Pi reboot.
 home-lab polls it to announce them on WhatsApp (`power_outage_notify` role in
 computer-setup).
 

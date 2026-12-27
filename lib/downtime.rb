@@ -182,6 +182,13 @@ module Downtime
     [a['started_at'] - b['ended_at'], b['started_at'] - a['ended_at'], 0].max
   end
 
+  # Epochs of the first ping after each Pi reboot, however short the gap.
+  def pi_reboots(rows)
+    rows.each_cons(2).filter_map do |a, b|
+      parse_utc(b['datetime']).to_i if a['boot_id'] && b['boot_id'] && a['boot_id'] != b['boot_id']
+    end
+  end
+
   # Power outages (not maintenance) as [started_at, ended_at, cause], causes being pi_rebooted,
   # dish_unreachable, starlink_rebooted or chained (internet outage next to a power one).
   def power_outages(rows)

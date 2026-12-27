@@ -140,6 +140,7 @@ get '/api/power_outages' do
     now: now.to_i,
     last_ping: pings.last && Downtime.parse_utc(pings.last['datetime']).to_i,
     up: pings.last && pings.last['success'] == 1,
+    pi_reboots: Downtime.pi_reboots(pings),
     outages: Downtime.power_outages(pings)
   }.to_json
 end
